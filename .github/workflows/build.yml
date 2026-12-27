@@ -1,0 +1,112 @@
+name: Build LiveContainer+SideStore (login fix)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: LiveContainer/SideStore
+          ref: 6c257acf15ef95a47759aaf4ff73819d5305d03a
+          path: sidestore
+          submodules: recursive
+
+      - name: Add SideSign PR 14 (-20970)
+        working-directory: sidestore/Dependencies/SideSign
+        run: |
+          git fetch origin pull/14/head
+          git checkout 8f2154754f7b8f3d86ece34a1afb14be4ca63c62
+
+      - name: Add login retry (-29004)
+        shell: bash
+        working-directory: sidestore
+        run: |
+          cat > /tmp/arreglo.py <<'FIN'
+          def cambiar(ruta, viejo, nuevo):
+              texto = open(ruta).read()
+              assert texto.count(viejo) == 1, f"No encontre el lugar a cambiar en {ruta}: {viejo!r}"
+              open(ruta, "w").write(texto.replace(viejo, nuevo))
+
+          # -29004: si Apple rechaza la identidad, crear otra (idea de Project516/SideStore#1)
+          cambiar("SideStore/Core/Anisette/AnisetteConfigManager.swift",
+                  "    private nonisolated var configFileURL: URL {\n",
+                  "    public nonisolated func resetIdentity() {\n"
+                  "        anisetteAdiBlob = nil\n"
+                  "        anisetteIdentifier = nil\n"
+                  "        SideSign.AnisetteDataManager.shared.clearCache()\n"
+                  "    }\n\n"
+                  "    private nonisolated var configFileURL: URL {\n")
+          op = "SideStore/Core/Operations/StandaloneOperations/SignInOperation.swift"
+          cambiar(op, "try await self.signIn(appleID: appleID, password: password)\n",
+                      "try await self.signInWithRetry(appleID: appleID, password: password)\n")
+          cambiar(op, "    private func signIn(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {\n",
+          """    private func signInWithRetry(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
+                  for attempt in 1..<6 {
+                      do {
+                          return try await self.signIn(appleID: appleID, password: password)
+                      } catch ALTServerError.underlyingError(code: -29004, message: _) {
+                          if self.isCancelled { throw OperationError.cancelled }
+                          self.debugLog("[SignInOperation] identidad rechazada \\(attempt), probando otra")
+                          AnisetteConfigManager.shared.resetIdentity()
+                          try await Task.sleep(nanoseconds: 5_000_000_000)
+                      }
+                  }
+                  return try await self.signIn(appleID: appleID, password: password)
+              }
+
+              private func signIn(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
+          """)
+          FIN
+          python3 /tmp/arreglo.py
+          git diff --submodule=diff
+
+      - run: brew install ldid xcbeautify
+
+      - uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: "27.2"
+
+      - name: Build patched SideStore
+        working-directory: sidestore
+        run: python3 scripts/ci/workflow.py build
+
+      - uses: actions/checkout@v7
+        with:
+          repository: LiveContainer/LiveContainer
+          ref: 527ea7ec64b4a2ac9de4016cc7d20969a32e81f1
+          path: livecontainer
+          submodules: recursive
+
+      - name: Build LiveContainer
+        working-directory: livecontainer
+        shell: bash
+        run: |
+          xcodebuild archive -archivePath archive -scheme LiveContainer -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release | xcpretty
+
+      - name: Combine them
+        working-directory: livecontainer
+        shell: bash
+        env:
+          archive_path: archive
+          scheme: LiveContainer
+        run: |
+          # use the patched SideStore instead of downloading the official one
+          sed -i '' 's|^wget https://github.com/LiveContainer/SideStore/.*|cp "$GITHUB_WORKSPACE/sidestore/SideStore.ipa" SideStore.ipa|' .github/build_github.sh
+          grep -q 'sidestore/SideStore.ipa' .github/build_github.sh
+          sh .github/build_github.sh
+          test -f Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: LiveContainer-SideStore-fixed
+          path: livecontainer/LiveContainer+SideStore.ipa
+
+      - name: Save logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs
+          path: sidestore/build/logs
