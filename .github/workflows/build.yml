@@ -10,15 +10,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: LiveContainer/SideStore
-          ref: 6c257acf15ef95a47759aaf4ff73819d5305d03a
+          ref: LiveContainerSupport
           path: sidestore
           submodules: recursive
+          fetch-depth: 0
 
       - name: Add SideSign PR 14 (-20970)
         working-directory: sidestore/Dependencies/SideSign
         run: |
           git fetch origin pull/14/head
-          git checkout 8f2154754f7b8f3d86ece34a1afb14be4ca63c62
+          fix=8f2154754f7b8f3d86ece34a1afb14be4ca63c62
+          if git merge-base --is-ancestor $fix HEAD; then
+            echo "Fix already included"
+          else
+            git cherry-pick --no-commit $fix
+          fi
 
       - name: Add login retry (-29004)
         shell: bash
@@ -76,7 +82,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: LiveContainer/LiveContainer
-          ref: 527ea7ec64b4a2ac9de4016cc7d20969a32e81f1
+          ref: nightly
           path: livecontainer
           submodules: recursive
 
