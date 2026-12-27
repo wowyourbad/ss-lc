@@ -75,6 +75,14 @@ jobs:
         with:
           xcode-version: "27.2"
 
+      - name: Label SideStore as nightly (same as the official workflow)
+        working-directory: sidestore
+        run: |
+          version=$(python3 scripts/ci/workflow.py get-marketing-version)
+          commit=$(python3 scripts/ci/workflow.py commit-id)
+          full=$(python3 scripts/ci/workflow.py compute-normalized "$version" "${{ github.run_number }}" "$commit")
+          python3 scripts/ci/workflow.py set-marketing-version "$full"
+
       - name: Build patched SideStore
         working-directory: sidestore
         run: python3 scripts/ci/workflow.py build
@@ -90,6 +98,8 @@ jobs:
         working-directory: livecontainer
         shell: bash
         run: |
+          # the version info in the app shows the branch name, like the official nightly
+          git checkout -B main
           xcodebuild archive -archivePath archive -scheme LiveContainer -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release | xcpretty
 
       - name: Combine them
